@@ -463,11 +463,45 @@ def epoch_raw(
             verbose=False,
             picks=epoch_picks,
         )
-        epochs.resample(sfreq_out, verbose=False)
 
+    # ── Critical: check for empty epochs BEFORE resampling ──
+    # MNE drops epochs that exceed reject thresholds during construction.
+    # If ALL epochs are dropped, len(epochs) == 0, and calling resample()
+    # on an empty Epochs object raises RuntimeError.
     n_good = len(epochs)
     if n_good == 0:
-        print("    WARNING: all epochs rejected after artifact rejection.")
+        # Diagnose why all epochs were rejected
+        print("    WARNING: ALL epochs rejected by amplitude thresholds!")
+        print(f"    Reject thresholds: {reject}")
+        # Inspect the drop_log to find which channels caused most rejections
+        drop_log = epochs.drop_log
+        from collections import Counter
+        reject_reasons: list[str] = []
+        for dl in drop_log:
+            reject_reasons.extend(dl)
+        reason_counts = Counter(reject_reasons)
+        print(f"    Drop reasons (top 5): {reason_counts.most_common(5)}")
+        n_total = len(drop_log)
+        n_empty = sum(1 for dl in drop_log if len(dl) == 0)
+        print(f"    Total events: {n_total}, "
+              f"rejected: {n_total - n_empty}, "
+              f"would-survive (empty drop_log): {n_empty}")
+        # Also check if any events fell outside the recording
+        last_samp = raw.last_samp
+        beyond = sum(1 for e in mne_events if e[0] + int(tmax * raw.info["sfreq"]) > last_samp)
+        if beyond:
+            print(f"    {beyond} events extend beyond recording end "
+                  f"(last_samp={last_samp})")
+        return None, None, None
+
+    # Safe to resample now that we know epochs is non-empty
+    epochs.resample(sfreq_out, verbose=False)
+
+    # Re-check after resample (resample itself should not drop epochs,
+    # but be defensive)
+    n_good = len(epochs)
+    if n_good == 0:
+        print("    WARNING: epochs became empty after resampling!")
         return None, None, None
 
     surviving_labels = labels[epochs.selection]
@@ -710,6 +744,30 @@ def process_subject(
 
         if meg is None and eeg is None:
             print(f"    WARNING: No epochs survived for sub-{subject} task-{task}")
+            # Save a failure metadata file so the pipeline knows this was
+            # attempted and failed (not just missing)
+            fail_meta = {
+                "subject": subject,
+                "task": task,
+                "runs": runs,
+                "status": "FAILED_EMPTY_EPOCHS",
+                "n_events_parsed": int(len(labels_all)),
+                "n_epochs_kept": 0,
+                "n_rejected": int(len(labels_all)),
+                "bad_channels": bad_ch,
+                "reject_thresholds": {
+                    "meg_grad": cfg["preprocessing"].get("reject_meg_grad"),
+                    "meg_mag": cfg["preprocessing"].get("reject_meg_mag"),
+                    "eeg": cfg["preprocessing"].get("reject_eeg"),
+                },
+                "has_eeg": bool(has_eeg),
+                "has_meg": bool(has_meg),
+            }
+            fail_meta_path = processed_dir / f"sub-{subject}_task-{task}_meta.json"
+            processed_dir.mkdir(parents=True, exist_ok=True)
+            with open(fail_meta_path, "w") as f:
+                json.dump(fail_meta, f, indent=2)
+            print(f"    Failure metadata saved: {fail_meta_path.name}")
             del raw_combined
             continue
 
