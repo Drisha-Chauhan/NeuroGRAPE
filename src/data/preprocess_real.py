@@ -337,6 +337,139 @@ def _value_to_class(val: int) -> Optional[int]:
 
 
 # ─────────────────────────────────────────────────────────────────
+# Per-channel peak-to-peak diagnostic
+# ─────────────────────────────────────────────────────────────────
+
+def diagnose_channel_ptp(raw, cfg: dict, window_sec: float = 1.0,
+                         exceed_fraction: float = 0.8) -> dict:
+    """
+    Compute per-channel peak-to-peak (PTP) amplitudes over sliding windows
+    and identify channels that exceed the configured rejection threshold
+    in a high fraction of windows.
+
+    This is an evidence-based diagnostic: it uses the SAME threshold as
+    the epoch rejection to identify channels that are persistently noisy
+    across the entire recording, not just in a few epochs.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Filtered raw object (data loaded).
+    cfg : dict
+        Config with preprocessing.reject_meg_grad etc.
+    window_sec : float
+        Sliding window length in seconds (default 1.0 s, matches epoch length).
+    exceed_fraction : float
+        Fraction of windows in which PTP must exceed the threshold for the
+        channel to be flagged (default 0.8 = 80%).
+
+    Returns
+    -------
+    dict with keys:
+        'flagged_channels': list of (channel_name, mean_ptp, exceed_fraction)
+        'all_ptp': dict of channel_name → mean PTP
+        'threshold': the rejection threshold used
+        'window_sec': window length used
+    """
+    import mne
+
+    pp = cfg["preprocessing"]
+    sfreq = raw.info["sfreq"]
+    window_samples = int(window_sec * sfreq)
+    data = raw.get_data()
+    n_channels, n_total = data.shape
+
+    # Determine threshold per channel type
+    results = {"flagged_channels": [], "all_ptp": {}, "window_sec": window_sec,
+               "exceed_fraction_threshold": exceed_fraction}
+
+    # Compute PTP for each channel
+    n_windows = n_total // window_samples
+    if n_windows < 1:
+        return results
+
+    for ch_idx in range(n_channels):
+        ch_name = raw.ch_names[ch_idx]
+        ch_type = mne.channel_type(raw.info, ch_idx)
+
+        # Get threshold for this channel type
+        if ch_type == "grad":
+            threshold = pp.get("reject_meg_grad", float("inf"))
+        elif ch_type == "mag":
+            threshold = pp.get("reject_meg_mag", float("inf"))
+        elif ch_type == "eeg":
+            threshold = pp.get("reject_eeg", float("inf"))
+        else:
+            continue  # skip stim, eog, ecg, etc.
+
+        # Compute PTP per window
+        ptp_values = []
+        exceeds = 0
+        for w in range(n_windows):
+            start = w * window_samples
+            end = start + window_samples
+            segment = data[ch_idx, start:end]
+            ptp = segment.max() - segment.min()
+            ptp_values.append(ptp)
+            if ptp > threshold:
+                exceeds += 1
+
+        mean_ptp = float(np.mean(ptp_values))
+        frac_exceeding = exceeds / n_windows
+
+        results["all_ptp"][ch_name] = {
+            "mean_ptp": mean_ptp,
+            "threshold": threshold,
+            "fraction_exceeding": frac_exceeding,
+            "ch_type": ch_type,
+        }
+
+        if frac_exceeding >= exceed_fraction:
+            results["flagged_channels"].append(
+                (ch_name, mean_ptp, frac_exceeding, ch_type)
+            )
+
+    # Sort flagged channels by fraction exceeding (descending)
+    results["flagged_channels"].sort(key=lambda x: -x[2])
+    return results
+
+
+def add_noisy_channels_to_bads(raw, ptp_diag: dict, verbose: bool = True) -> list[str]:
+    """
+    Add channels flagged by PTP diagnostic to raw.info['bads'].
+
+    Only adds channels that are NOT already in bads.  Returns the list
+    of newly-added channel names.
+
+    This is an evidence-based correction: channels are only marked bad if
+    their peak-to-peak amplitude exceeds the same rejection threshold used
+    for epoch quality control in >80% of recording windows.
+    """
+    existing_bads = set(raw.info.get("bads", []))
+    new_bads = []
+
+    for entry in ptp_diag["flagged_channels"]:
+        ch_name = entry[0]
+        mean_ptp = entry[1]
+        frac = entry[2]
+        ch_type = entry[3]
+
+        if ch_name in existing_bads:
+            continue  # already marked bad
+
+        new_bads.append(ch_name)
+        if verbose:
+            print(f"    [PTP] Marking {ch_name} ({ch_type}) as bad: "
+                  f"mean PTP={mean_ptp:.2e}, exceeds threshold in "
+                  f"{frac*100:.0f}% of windows")
+
+    if new_bads:
+        raw.info["bads"] = list(existing_bads) + new_bads
+
+    return new_bads
+
+
+# ─────────────────────────────────────────────────────────────────
 # Core preprocessing
 # ─────────────────────────────────────────────────────────────────
 
@@ -693,6 +826,26 @@ def process_subject(
 
             print(f"    Loading {fif_path.name} ({fif_path.stat().st_size/(1<<20):.0f} MB) ...")
             raw, has_eeg_run, has_meg_run = load_and_filter_raw(fif_path, bad_ch, cfg)
+
+            # ── PTP diagnostic: identify persistently noisy channels ──
+            # Run on the first run only (channel noise is usually consistent
+            # across runs of the same session)
+            if run == runs[0]:
+                print(f"    Running PTP diagnostic (window=1s, threshold=80%) ...")
+                ptp_diag = diagnose_channel_ptp(raw, cfg)
+                flagged = ptp_diag["flagged_channels"]
+                if flagged:
+                    print(f"    PTP flagged {len(flagged)} channels:")
+                    for ch_name, mean_ptp, frac, ch_type in flagged[:10]:
+                        print(f"      {ch_name} ({ch_type}): mean PTP={mean_ptp:.2e}, "
+                              f"exceeds in {frac*100:.0f}% of windows")
+                    # Add flagged channels to bads (evidence-based)
+                    new_bads = add_noisy_channels_to_bads(raw, ptp_diag)
+                    if new_bads:
+                        print(f"    Added {len(new_bads)} channels to bads: {new_bads}")
+                        bad_ch = bad_ch + new_bads  # update for logging
+                else:
+                    print(f"    PTP: no persistently noisy channels detected.")
 
             # Track modality availability (must be consistent across runs)
             if run == runs[0]:
