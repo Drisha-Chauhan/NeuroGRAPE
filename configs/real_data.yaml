@@ -1,0 +1,130 @@
+# Neuro-GRAPE — Real-data pilot configuration
+# Dataset: OpenNeuro ds008861 v1.0.1
+#
+# EEG+MEG availability audit: 21 of 22 single-run subjects have EEG in both
+# attended/ignored. G014 is MEG-only (excluded).  EEG channel counts vary:
+# 57 (G002-G013,G024,G025,G033) or 60 (G015,G016,G020,G026-G028,G030,G032).
+#
+# Subject split (participant-stratified, no epoch leakage):
+#   train : G002, G003   (2 subjects — SEVERE LIMITATION: 1 training participant
+#                         means model sees at most 2 subjects' data)
+#   val   : G010         (1 subject)
+#   test  : G013         (1 subject)
+#
+# Total pilot download: ~9.6 GB raw FIF
+# (G002: 2126, G003: 2488, G010: 2482, G013: 2488 MB)
+
+dataset:
+  openneuro_id: "ds008861"
+  version: "1.0.1"
+  session: "ses-vowels"
+  tasks: ["attended", "ignored"]
+  # Single-run subjects only (no multi-run complexity for this pilot)
+  pilot_subjects: ["G002", "G003", "G010", "G013"]
+  all_subjects:
+    - G002
+    - G003
+    - G004
+    - G005
+    - G006
+    - G008
+    - G009
+    - G010
+    - G012
+    - G013
+    - G014
+    - G015
+    - G016
+    - G020
+    - G024
+    - G025
+    - G026
+    - G027
+    - G028
+    - G030
+    - G032
+    - G033
+  # Pilot split — participant-stratified, no leakage.
+  # All subjects have EEG+MEG channels (verified via channels.tsv audit).
+  # G014 excluded: MEG only, no EEG.
+  # Chosen by smallest total FIF size among EEG+MEG single-run subjects.
+  # Pilot download: ~9.6 GB total (G002: 2126, G003: 2488, G010: 2482, G013: 2488 MB).
+  train_subjects: ["G002", "G003"]
+  val_subjects:   ["G010"]
+  test_subjects:  ["G013"]
+  # S3 base URL
+  s3_base: "https://s3.amazonaws.com/openneuro.org"
+
+paths:
+  raw_dir:          "data/raw"
+  processed_dir:    "data/real_processed"   # separate from synthetic
+  outputs_dir:      "outputs/real_data"
+  logs_dir:         "outputs/real_data/logs"
+  metrics_dir:      "outputs/real_data/metrics"
+  plots_dir:        "outputs/real_data/plots"
+  checkpoints_dir:  "outputs/real_data/checkpoints"
+
+preprocessing:
+  tmin: -0.2
+  tmax:  0.8
+  # Band-pass filter
+  meg_l_freq:  1.0
+  meg_h_freq: 40.0
+  eeg_l_freq:  1.0
+  eeg_h_freq: 40.0
+  # Notch at 50 Hz (European powerline)
+  notch_freq: 50.0
+  # Baseline correction
+  baseline: [-0.2, 0.0]
+  # Downsample from 1000 Hz
+  resample_freq: 200
+  # Channel selection
+  meg_channel_type: "grad"  # use gradiometers only (204 channels); consistent across subjects
+  # Amplitude-based rejection thresholds (after filtering)
+  # Relaxed from defaults to reduce epoch rejection rate (~58% → ~20%)
+  reject_meg_grad: 5.0e-10   # T/m  — 500 fT/cm (relaxed from 400)
+  reject_meg_mag:  5.0e-12   # T    — not used when picking grads only
+  reject_eeg:      200.0e-6  # V    — 200 µV (relaxed from 150 to keep more epochs)
+  # SSP: apply projectors stored in the FIF file
+  apply_ssp: true
+  # Bad channels: read per-subject from channels.tsv and mark in raw.info
+  use_channels_tsv: true
+  # Normalization: robust per-channel z-score fitted on the training split only.
+  # A normalization stats file (mean/scale per channel) is saved alongside processed data.
+  normalize: "robust_train"  # options: robust_train, robust_epoch, none
+
+groups:
+  modalities:  ["eeg", "meg"]
+  conditions:  ["attended", "ignored"]
+
+model:
+  eeg_use_channels:    57
+  meg_use_channels:   204    # gradiometer count after bad-channel zeroing
+  seq_len:            200    # time points at 200 Hz over 1-second epoch
+  encoder_hidden:      64
+  encoder_layers:       3
+  encoder_kernel_size:  5
+  encoder_dropout:    0.2
+  shared_dim:         128
+  n_classes:            4
+  classifier_dropout: 0.3
+
+training:
+  seed:                42
+  batch_size:          32
+  n_epochs:            20
+  learning_rate:       1.0e-3
+  weight_decay:        1.0e-4
+  group_dro_eta:       0.05
+  group_dro_adj:       0.0
+  early_stop_patience: 6
+  save_every:          5
+  eval_every:          1
+
+baselines:
+  strategies:    ["uniform", "fixed", "adaptive"]
+  fixed_weights: [1.0, 1.0, 1.5, 1.5]   # up-weight MEG groups
+
+smoke_test:
+  max_epochs_per_step: 2
+  batch_size:          8

@@ -1,0 +1,141 @@
+# Neuro-GRAPE default configuration
+# All paths are relative to the project root unless absolute.
+
+dataset:
+  openneuro_id: "ds008861"
+  version: "1.0.1"
+  session: "ses-vowels"
+  tasks: ["attended", "ignored"]
+  # Subjects to use for the pilot (subset of 30 total).
+  # Full list: G002..G033 (skipping G007, G019).
+  pilot_subjects: ["G002", "G003", "G004", "G005"]
+  all_subjects:
+    - G002
+    - G003
+    - G004
+    - G005
+    - G006
+    - G008
+    - G009
+    - G010
+    - G011
+    - G012
+    - G013
+    - G014
+    - G015
+    - G016
+    - G017
+    - G018
+    - G020
+    - G021
+    - G022
+    - G023
+    - G024
+    - G025
+    - G026
+    - G027
+    - G028
+    - G029
+    - G030
+    - G031
+    - G032
+    - G033
+  # Train / val / test split by subject (no leakage)
+  train_subjects: ["G002", "G003", "G004", "G005", "G006", "G008", "G009",
+                   "G010", "G011", "G012", "G013", "G014", "G015", "G016",
+                   "G017", "G018", "G020", "G021"]
+  val_subjects:   ["G022", "G023", "G024", "G025", "G026"]
+  test_subjects:  ["G027", "G028", "G029", "G030", "G031", "G032", "G033"]
+
+  # S3 base URL for OpenNeuro
+  s3_base: "https://s3.amazonaws.com/openneuro.org"
+
+paths:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  outputs_dir: "outputs"
+  logs_dir: "outputs/logs"
+  metrics_dir: "outputs/metrics"
+  plots_dir: "outputs/plots"
+  checkpoints_dir: "outputs/checkpoints"
+
+preprocessing:
+  # Epoch window in seconds relative to stimulus onset
+  tmin: -0.2
+  tmax:  0.8
+  # Band-pass filter frequencies (Hz)
+  meg_l_freq:  1.0
+  meg_h_freq: 40.0
+  eeg_l_freq:  1.0
+  eeg_h_freq: 40.0
+  # Notch filter for powerline (50 Hz in Europe/Russia)
+  notch_freq: 50.0
+  # Baseline correction window (sec, relative to onset)
+  baseline: [-0.2, 0.0]
+  # Downsample from 1000 Hz to reduce memory
+  resample_freq: 200
+  # Channel picking
+  meg_types: ["grad", "mag"]   # grad=gradiometers, mag=magnetometers
+  eeg_types: ["eeg"]
+  # Reject epochs with peak-to-peak amplitude above threshold
+  reject_meg_grad: 4.0e-10     # T/m
+  reject_meg_mag:  4.0e-12     # T
+  reject_eeg:      150.0e-6    # V
+  # Whether to apply SSP projectors already stored in FIF
+  apply_ssp: true
+
+groups:
+  # Group definitions for Group-DRO
+  # Each group is identified by a (modality, condition) pair.
+  # Additional participant-based groups can be layered on top.
+  modalities: ["eeg", "meg"]
+  conditions: ["attended", "ignored"]
+  # group_id = modality_idx * n_conditions + condition_idx
+  # 0=eeg_attended, 1=eeg_ignored, 2=meg_attended, 3=meg_ignored
+
+model:
+  # Temporal 1-D CNN encoder shared architecture params
+  eeg_in_channels: 60       # EEG channels in raw recording
+  meg_in_channels: 306      # MEG channels (grad + mag)
+  eeg_use_channels: 57      # Actually connected electrodes
+  meg_use_channels: 204     # Gradiometers only (more consistent)
+  # After downsampling to 200 Hz, epoch = 200 samples
+  seq_len: 200
+  encoder_hidden: 64
+  encoder_layers: 3
+  encoder_kernel_size: 5
+  encoder_dropout: 0.2
+  # Shared representation
+  shared_dim: 128
+  # Downstream classification head
+  n_classes: 4              # pv / nv / pn / nn
+  classifier_dropout: 0.3
+
+training:
+  seed: 42
+  batch_size: 32
+  n_epochs: 30
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  # Group-DRO specific
+  group_dro_eta: 0.01       # step size for group weight updates
+  group_dro_adj: 0.0        # generalization adjustment (set > 0 for small groups)
+  # Early stopping
+  early_stop_patience: 5      # epochs without val-acc improvement before stopping
+  # Checkpointing
+  save_every: 5             # epochs
+  # Evaluation interval
+  eval_every: 1
+
+baselines:
+  # Sampling strategies to compare
+  strategies: ["uniform", "fixed", "adaptive"]
+  # Fixed nonuniform sampling weights (one per group, before normalization)
+  fixed_weights: [1.0, 1.0, 1.5, 1.5]  # up-weight MEG groups
+
+smoke_test:
+  # Tiny run for CI / sanity checks
+  n_subjects: 2
+  n_epochs: 2
+  batch_size: 8
+  max_epochs_per_step: 2

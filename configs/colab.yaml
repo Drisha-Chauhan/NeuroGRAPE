@@ -1,0 +1,128 @@
+# Neuro-GRAPE — Google Colab configuration
+# Dataset: OpenNeuro ds008861 v1.0.1
+#
+# This config uses Colab filesystem paths:
+#   /content/NeuroGRAPE  — cloned repo
+#   /content/data        — raw + processed data (runtime-local, fast SSD)
+#   /content/drive/MyDrive/NeuroGRAPE — persistent outputs (survives disconnect)
+#
+# EEG+MEG availability audit: 21 of 22 single-run subjects have EEG in both
+# attended/ignored. G014 is MEG-only (excluded). EEG channel counts vary:
+# 57 (G002-G013,G024,G025,G033) or 60 (G015,G016,G020,G026-G028,G030,G032).
+
+dataset:
+  openneuro_id: "ds008861"
+  version: "1.0.1"
+  session: "ses-vowels"
+  tasks: ["attended", "ignored"]
+  # Pilot subjects: smallest EEG+MEG single-run subjects
+  pilot_subjects: ["G002", "G003", "G010", "G013"]
+  # Full mode uses more subjects (configurable in notebook)
+  full_subjects:
+    - G002
+    - G003
+    - G004
+    - G005
+    - G006
+    - G008
+    - G009
+    - G010
+    - G012
+    - G013
+    - G015
+    - G016
+    - G020
+    - G024
+    - G025
+    - G026
+    - G027
+    - G028
+    - G030
+    - G032
+    - G033
+  # Pilot split — participant-stratified, no leakage
+  train_subjects: ["G002", "G003"]
+  val_subjects:   ["G010"]
+  test_subjects:  ["G013"]
+  # Full split (8 train / 4 val / 4 test, all EEG+MEG)
+  full_train_subjects: ["G002", "G003", "G004", "G005", "G006", "G008", "G009", "G010"]
+  full_val_subjects:   ["G012", "G013", "G015", "G016"]
+  full_test_subjects:  ["G020", "G024", "G025", "G026"]
+  # S3 base URL
+  s3_base: "https://s3.amazonaws.com/openneuro.org"
+
+paths:
+  # Colab runtime paths (fast local SSD)
+  raw_dir:          "/content/data/raw"
+  processed_dir:    "/content/data/processed"
+  # Google Drive for persistent outputs
+  outputs_dir:      "/content/drive/MyDrive/NeuroGRAPE/outputs"
+  logs_dir:         "/content/drive/MyDrive/NeuroGRAPE/outputs/logs"
+  metrics_dir:      "/content/drive/MyDrive/NeuroGRAPE/outputs/metrics"
+  plots_dir:        "/content/drive/MyDrive/NeuroGRAPE/outputs/plots"
+  checkpoints_dir:  "/content/drive/MyDrive/NeuroGRAPE/outputs/checkpoints"
+
+preprocessing:
+  tmin: -0.2
+  tmax:  0.8
+  meg_l_freq:  1.0
+  meg_h_freq: 40.0
+  eeg_l_freq:  1.0
+  eeg_h_freq: 40.0
+  notch_freq: 50.0
+  baseline: [-0.2, 0.0]
+  resample_freq: 200
+  meg_channel_type: "grad"
+  reject_meg_grad: 5.0e-10
+  reject_meg_mag:  5.0e-12
+  reject_eeg:      200.0e-6
+  apply_ssp: true
+  use_channels_tsv: true
+  normalize: "robust_epoch"
+
+groups:
+  modalities:  ["eeg", "meg"]
+  conditions:  ["attended", "ignored"]
+
+model:
+  eeg_use_channels:    57
+  meg_use_channels:   204
+  seq_len:            200
+  encoder_hidden:      64
+  encoder_layers:       3
+  encoder_kernel_size:  5
+  encoder_dropout:    0.2
+  shared_dim:         128
+  n_classes:            4
+  classifier_dropout: 0.3
+
+training:
+  seed:                42
+  batch_size:          64
+  n_epochs:            30
+  learning_rate:       1.0e-3
+  weight_decay:        1.0e-4
+  group_dro_eta:       0.05
+  group_dro_adj:       0.0
+  early_stop_patience: 6
+  save_every:          5
+  eval_every:          1
+
+baselines:
+  strategies:    ["uniform", "fixed", "adaptive"]
+  fixed_weights: [1.0, 1.0, 1.5, 1.5]
+
+smoke_test:
+  max_epochs_per_step: 2
+  batch_size:          8
+
+# Pilot mode: fewer epochs, smaller batch
+pilot:
+  n_epochs: 10
+  batch_size: 32
+  subjects: ["G002", "G003", "G010", "G013"]
+
+# Full mode: more epochs, all subjects
+full:
+  n_epochs: 30
+  batch_size: 64
